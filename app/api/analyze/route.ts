@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import OpenAI from "openai";
+import Anthropic from "@anthropic-ai/sdk";
 
-// OpenAI 클라이언트를 지연 초기화 (빌드 시 환경변수 없어도 동작)
-function getOpenAIClient(): OpenAI | null {
-  if (process.env.OPENAI_API_KEY) {
-    return new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
+// Claude 클라이언트를 지연 초기화 (빌드 시 환경변수 없어도 동작)
+function getAnthropicClient(): Anthropic | null {
+  if (process.env.ANTHROPIC_API_KEY) {
+    return new Anthropic({
+      apiKey: process.env.ANTHROPIC_API_KEY,
     });
   }
   return null;
@@ -101,19 +101,20 @@ export async function POST(request: NextRequest) {
     // 기본 휴리스틱 분석
     const basicResult = basicAnalysis(text);
 
-    // OpenAI API가 설정되어 있으면 AI 분석 수행
-    const openai = getOpenAIClient();
-    if (openai) {
+    // Claude API가 설정되어 있으면 AI 분석 수행
+    const anthropic = getAnthropicClient();
+    if (anthropic) {
       try {
-        const completion = await openai.chat.completions.create({
-          model: "gpt-4o-mini",
+        const message = await anthropic.messages.create({
+          model: "claude-sonnet-4-20250514",
+          max_tokens: 500,
           messages: [
             {
-              role: "system",
+              role: "user",
               content: `당신은 한국어 피싱/스캠 메시지 분석 전문가입니다.
 사용자가 제공하는 문자 메시지나 URL을 분석하여 피싱 위험도를 평가합니다.
 
-반드시 다음 JSON 형식으로 응답하세요:
+반드시 다음 JSON 형식으로만 응답하세요 (다른 텍스트 없이 JSON만):
 {
   "riskLevel": "safe" | "suspicious" | "dangerous",
   "riskScore": 0-100,
@@ -132,38 +133,40 @@ export async function POST(request: NextRequest) {
 2. 개인정보/금융정보 요구
 3. 긴급성을 강조하는 문구
 4. 공공기관 사칭 패턴
-5. 비정상적인 URL 패턴`,
-            },
-            {
-              role: "user",
-              content: `다음 메시지를 분석해주세요:\n\n${text}`,
+5. 비정상적인 URL 패턴
+
+다음 메시지를 분석해주세요:
+
+${text}`,
             },
           ],
-          temperature: 0.3,
-          max_tokens: 500,
         });
 
-        const aiResponse = completion.choices[0]?.message?.content;
-        if (aiResponse) {
+        const aiResponse = message.content[0];
+        if (aiResponse.type === "text") {
           try {
-            const result = JSON.parse(aiResponse) as AnalysisResult;
-            // AI 결과와 휴리스틱 결과 통합
-            const combinedIndicators = [
-              ...new Set([...result.indicators, ...basicResult.indicators]),
-            ];
-            const combinedScore = Math.max(result.riskScore, basicResult.score);
+            // JSON 부분만 추출
+            const jsonMatch = aiResponse.text.match(/\{[\s\S]*\}/);
+            if (jsonMatch) {
+              const result = JSON.parse(jsonMatch[0]) as AnalysisResult;
+              // AI 결과와 휴리스틱 결과 통합
+              const combinedIndicators = [
+                ...new Set([...result.indicators, ...basicResult.indicators]),
+              ];
+              const combinedScore = Math.max(result.riskScore, basicResult.score);
 
-            return NextResponse.json({
-              ...result,
-              riskScore: combinedScore,
-              indicators: combinedIndicators,
-              riskLevel:
-                combinedScore > 60
-                  ? "dangerous"
-                  : combinedScore > 30
-                  ? "suspicious"
-                  : "safe",
-            });
+              return NextResponse.json({
+                ...result,
+                riskScore: combinedScore,
+                indicators: combinedIndicators,
+                riskLevel:
+                  combinedScore > 60
+                    ? "dangerous"
+                    : combinedScore > 30
+                    ? "suspicious"
+                    : "safe",
+              });
+            }
           } catch {
             // JSON 파싱 실패 시 기본 분석 결과 사용
           }
